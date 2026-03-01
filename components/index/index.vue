@@ -3,6 +3,8 @@
     <img src="/images/ore-logo.png" alt="Ore logo" class="logo" />
     <h1>{{ title }}</h1>
     <p>Your Ore app is running. Visit <a href="/test">/test</a> to see the example component.</p>
+
+    <SampleCounter :initial-count="sampleInitialCount" />
   </main>
 </template>
 
