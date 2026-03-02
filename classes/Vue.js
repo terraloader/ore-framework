@@ -166,16 +166,21 @@ class Vue {
 
     const body = await renderToString(app)
 
-    // Derive the component identifier (e.g. "test" or "index") from the path
-    const rel         = path.relative(_componentsRoot, sfcPath)
-    const componentId = rel.replace(/[/\\]index\.vue$/, '').replace(/\\/g, '/')
+    // Precompile browser modules for the root and all discovered sub-components
+    // so hydration can run without extra network requests for component code.
+    const clientModules = {
+      __root__: await this.compileForClient(sfcPath),
+    }
+    for (const sub of subComps) {
+      clientModules[sub.name] = await this.compileForClient(sub.sfcPath)
+    }
 
     // Unique per-render instance ID — shared between the SSR output and the
     // client hydration script so each instance mounts on the correct DOM node
     // and reads the correct state slice from window.__ORE_STATE__.
     const instanceId = randomBytes(6).toString('hex')
 
-    return this.#document(body, descriptor, assignments, componentId, instanceId, subComps)
+    return this.#document(body, descriptor, assignments, instanceId, subComps, clientModules)
   }
 
   // ── Private helpers ────────────────────────────────────────────────────────
@@ -337,29 +342,41 @@ class Vue {
   }
 
   /** Wrap SSR body in a full HTML document. */
-  #document(body, descriptor, assignments, componentId, instanceId, subComps = []) {
+  #document(body, descriptor, assignments, instanceId, subComps = [], clientModules = {}) {
     const styles = descriptor.styles.map(s => `<style>${s.content}</style>`).join('\n')
-    const state  = JSON.stringify(assignments)
-
-    // Build sub-component import + registration lines for the hydration script
-    const subImports = subComps
-      .map(s => `import ${s.name} from '/ore/component.js?c=${encodeURIComponent(s.id)}'`)
-      .join('\n')
-    const subRegistrations = subComps
-      .map(s => `app.component('${s.name}', ${s.name})`)
-      .join('\n')
+    const state  = JSON.stringify(assignments).replace(/</g, '\\u003c')
+    const modulesJson = JSON.stringify(clientModules).replace(/</g, '\\u003c')
+    const subCompNamesJson = JSON.stringify(subComps.map(s => s.name)).replace(/</g, '\\u003c')
 
     const hydration = `<script type="importmap">
 {"imports":{"vue":"${_vueCdnUrl()}"}}
 </script>
 <script type="module">
 import { createSSRApp, reactive } from 'vue'
-import { render } from '/ore/component.js?c=${encodeURIComponent(componentId)}'
-${subImports}
+const modules = ${modulesJson}
+const subCompNames = ${subCompNamesJson}
+
+const toModuleUrl = code => URL.createObjectURL(new Blob([code], { type: 'text/javascript' }))
+const moduleUrls = Object.fromEntries(Object.entries(modules).map(([name, code]) => [name, toModuleUrl(code)]))
+
+const { render } = await import(moduleUrls.__root__)
+const subModules = await Promise.all(subCompNames.map(name => import(moduleUrls[name])))
+
 const state = reactive((window.__ORE_STATE__ || {})['${instanceId}'] || {})
 const app = createSSRApp({ render, setup() { return state } })
-${subRegistrations}
+subCompNames.forEach((name, i) => {
+  const mod = subModules[i]
+  if (mod?.default) {
+    app.component(name, mod.default)
+    return
+  }
+  if (mod?.render) {
+    app.component(name, { render: mod.render })
+  }
+})
 app.mount('#ore-${instanceId}')
+
+Object.values(moduleUrls).forEach(url => URL.revokeObjectURL(url))
 </script>`
 
     return `<!DOCTYPE html>
