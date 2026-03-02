@@ -141,12 +141,12 @@ class Vue {
     // Discover sub-components referenced in this template
     const subComps = scanSubComponents(descriptor.template?.content ?? '')
 
-    const renderFn   = await this.#compileTemplate(descriptor, sfcPath)
     const assignments = this.getAll()
 
     // Build the component: merge Ore assignments with anything the SFC's own
     // setup() returns (SFC wins on key conflicts so it can override if needed)
-    const { setup: sfcSetup } = await this.#extractScriptOptions(descriptor, sfcPath)
+    const { setup: sfcSetup, bindings } = await this.#extractScriptOptions(descriptor, sfcPath)
+    const renderFn = await this.#compileTemplate(descriptor, sfcPath, bindings)
     const component = {
       ssrRender: renderFn,
       async setup(props, ctx) {
@@ -185,7 +185,7 @@ class Vue {
    * The compiled code is written to a temp .mjs file and dynamically imported
    * so the ES module imports resolve natively — no regex rewriting needed.
    */
-  async #compileTemplate(descriptor, sfcPath) {
+  async #compileTemplate(descriptor, sfcPath, bindingMetadata = null) {
     if (!descriptor.template) {
       throw new Error(`SFC has no <template> block: ${sfcPath}`)
     }
@@ -195,6 +195,7 @@ class Vue {
       filename: sfcPath,
       id:       scopeId(sfcPath),
       ssr:      true,
+      compilerOptions: bindingMetadata ? { bindingMetadata } : {},
     })
 
     if (errors.length) {
@@ -220,15 +221,17 @@ class Vue {
    */
   async #extractScriptOptions(descriptor, sfcPath) {
     let scriptContent = null
+    let bindings      = null
 
     if (descriptor.scriptSetup) {
       const compiled = compileScript(descriptor, { id: scopeId(sfcPath) })
-      scriptContent = compiled.content
+      scriptContent  = compiled.content
+      bindings       = compiled.bindings ?? null
     } else if (descriptor.script) {
       scriptContent = descriptor.script.content
     }
 
-    if (!scriptContent) return { setup: null, props: null }
+    if (!scriptContent) return { setup: null, props: null, bindings: null }
 
     const tmpFile = sfcPath.replace('.vue', `.script.${Date.now()}.mjs`)
     fs.writeFileSync(tmpFile, scriptContent)
@@ -236,11 +239,12 @@ class Vue {
       const mod     = await import(pathToFileURL(tmpFile).href)
       const options = mod.default
       return {
-        setup: typeof options?.setup === 'function' ? options.setup : null,
-        props: options?.props ?? null,
+        setup:    typeof options?.setup === 'function' ? options.setup : null,
+        props:    options?.props ?? null,
+        bindings,
       }
     } catch {
-      return { setup: null, props: null }
+      return { setup: null, props: null, bindings: null }
     } finally {
       try { fs.unlinkSync(tmpFile) } catch { /* already cleaned up */ }
     }
@@ -257,8 +261,8 @@ class Vue {
     const source = fs.readFileSync(sfcPath, 'utf-8')
     const { descriptor } = parse(source)
 
-    const ssrRender            = await this.#compileTemplate(descriptor, sfcPath)
-    const { setup, props }     = await this.#extractScriptOptions(descriptor, sfcPath)
+    const { setup, props, bindings } = await this.#extractScriptOptions(descriptor, sfcPath)
+    const ssrRender                  = await this.#compileTemplate(descriptor, sfcPath, bindings)
 
     return {
       ssrRender,
@@ -295,17 +299,23 @@ class Vue {
 
     // Compile <script setup> / <script> if present
     let scriptContent = null
+    let scriptBindings = null
     if (descriptor.scriptSetup || descriptor.script) {
       const compiled = compileScript(descriptor, { id: scopeId(sfcPath) })
       scriptContent  = compiled.content
+      scriptBindings = compiled.bindings ?? null
     }
 
-    // Compile the template to a client-side render function
+    // Compile the template to a client-side render function.
+    // Pass bindingMetadata so the compiler emits $setup.count (direct ref
+    // access) instead of _ctx.count (public proxy), which is required for
+    // <script setup> components where hasSetupBinding() always returns false.
     const { code: templateCode, errors: tmplErrors } = compileTemplate({
-      source:   descriptor.template.content,
-      filename: sfcPath,
-      id:       scopeId(sfcPath),
-      ssr:      false,
+      source:          descriptor.template.content,
+      filename:        sfcPath,
+      id:              scopeId(sfcPath),
+      ssr:             false,
+      compilerOptions: scriptBindings ? { bindingMetadata: scriptBindings } : {},
     })
 
     if (tmplErrors.length) {
