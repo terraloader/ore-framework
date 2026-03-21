@@ -1,7 +1,7 @@
 <div align="center">
   <img src="www/images/ore-logo.png" alt="Ore" width="400">
   <br><br>
-  <strong>A backend framework that pre-calculates data and serves fully server-rendered Vue apps — with automatic client-side hydration.</strong>
+  <strong>A lightweight backend framework with SSE and client-side hydration and special instance-handling across the back- and frontend.</strong>
   <br><br>
 
   ![Node.js](https://img.shields.io/badge/Node.js-18%2B-339933?style=flat-square&logo=node.js&logoColor=white)
@@ -14,6 +14,8 @@
 ---
 
 ## What is Ore?
+
+THIS PROJECT IS CURRENTLY WORK-IN-PROGRESS!
 
 Ore is a lightweight Node.js framework for building Vue apps where **the server and the browser are equal partners**: the server pre-calculates all data and renders the full HTML so the browser gets a complete page instantly, then the same Vue component boots up on the client and takes over — making everything interactive without a re-render or extra component-fetch requests on first load.
 
